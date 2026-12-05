@@ -1,0 +1,9 @@
+build/
+dist/
+*.class
+*.log
+*.lock
+*.tmp
+.idea/
+.vscode/
+data/
