@@ -91,7 +91,7 @@ final class AssignmentEntryUiCheck {
     }
 
     @SafeVarargs
-    private static void act(TaskTrackApp app, String buttonText, Consumer<JOptionPane>... steps) {
+    static void act(TaskTrackApp app, String buttonText, Consumer<JOptionPane>... steps) {
         Deque<Consumer<JOptionPane>> remaining = new ArrayDeque<>(Arrays.asList(steps));
         AtomicReference<Throwable> failure = new AtomicReference<>();
         AWTEventListener driver = event -> {

@@ -82,12 +82,88 @@ public final class UiSmokeTest {
                                 "long title tooltip wraps without losing text");
                     }
                     AssignmentEntryUiCheck.run(app, service, store);
+                    checkDemoRecovery(now);
                 }catch(Exception error){throw new RuntimeException(error);}
                 finally{if(app!=null){app.timer.stop();app.widget.dispose();app.dispose();}if(store!=null)try{store.close();}catch(Exception ignored){}}
             });
         }finally{try(java.util.stream.Stream<Path> paths=Files.walk(dir)){for(Path p:(Iterable<Path>)paths.sorted(Comparator.reverseOrder())::iterator)Files.delete(p);}}
         System.out.println("PASS UI smoke: filters, completion/reopen, activation refresh, timer refresh and long text tooltips.");
     }
+    private static void checkDemoRecovery(Instant start) throws Exception {
+        Path first = DemoSession.newFile();
+        Path second = DemoSession.newFile();
+        check(!first.getParent().equals(second.getParent()), "independent demo folders");
+        AtomicReference<Instant> time = new AtomicReference<>(start);
+        String firstId;
+        try (FileStore store = new FileStore(first)) {
+            TaskService tasks = new TaskService(store);
+            DemoSession.seed(tasks, start);
+            firstId = tasks.visible(null, TaskService.Filter.UNFINISHED).get(0).id;
+            TaskTrackApp demo = new TaskTrackApp(tasks, store, new TestClock(time, ZoneId.of("Asia/Shanghai")));
+            try {
+                check(demo.model.getRowCount() == 4, "four demo assignments");
+                for (int i = 0; i < demo.course.getItemCount(); i++) {
+                    if ("数据库".equals(demo.course.getItemAt(i).value)) demo.course.setSelectedIndex(i);
+                }
+                check(demo.model.getRowCount() == 2, "two database assignments");
+                check(cardTitles(demo).equals(java.util.Arrays.asList("实验一 · 索引分析", "实验二 · 查询计划", "迭代评审")),
+                        "course filter preserves the global top three in deadline order");
+                JPanel card = (JPanel) demo.cards.getComponent(0);
+                JButton done = (JButton) ((BorderLayout) card.getLayout()).getLayoutComponent(BorderLayout.SOUTH);
+                done.doClick(0);
+                check(cardTitles(demo).equals(java.util.Arrays.asList("实验二 · 查询计划", "迭代评审", "练习集")),
+                        "completing the first assignment brings the fourth into view");
+                check(demo.progress.getValue() == 50 && demo.model.getRowCount() == 1, "one out of two complete");
+                demo.filter.setSelectedIndex(TaskService.Filter.COMPLETED.ordinal());
+                check(demo.model.getRowCount() == 1 && demo.model.rows.get(0).id.equals(firstId)
+                        && demo.progress.getValue() == 50, "completed filter retains denominator and correct ID");
+                try (FileStore other = new FileStore(second)) {
+                    TaskService fresh = new TaskService(other);
+                    DemoSession.seed(fresh, start);
+                    check(fresh.all().size() == 4 && fresh.summary(null, start).completed == 0,
+                            "a second demo starts with zero completed tasks");
+                }
+                // Advance only the injected clock. The active course and completion must survive the gap.
+                time.set(start.plus(Duration.ofHours(31)));
+                demo.widget.dispatchEvent(new WindowEvent(demo.widget, WindowEvent.WINDOW_ACTIVATED));
+                check(demo.stats.getText().contains("逾期 1") && demo.progress.getValue() == 50
+                        && demo.model.getValueAt(0, 4).equals("已完成"), "only the unfinished task becomes overdue");
+                demo.table.setRowSelectionInterval(0, 0);
+                AssignmentEntryUiCheck.act(demo, "完成 / 撤销");
+                demo.filter.setSelectedIndex(TaskService.Filter.UNFINISHED.ordinal());
+                check(demo.model.getRowCount() == 2 && demo.progress.getValue() == 0
+                        && demo.stats.getText().contains("逾期 2"), "undo restores both overdue assignments");
+                time.set(start);
+                demo.dispatchEvent(new WindowEvent(demo, WindowEvent.WINDOW_ACTIVATED));
+                check(demo.stats.getText().contains("逾期 1")
+                        && demo.model.getValueAt(1, 4).equals("48小时内截止"), "clock correction recomputes urgency");
+            } finally {
+                demo.timer.stop();
+                demo.widget.dispose();
+                demo.dispose();
+            }
+        }
+        try (FileStore reopened = new FileStore(first)) {
+            TaskService restored = new TaskService(reopened);
+            check(restored.all().size() == 4 && restored.summary(null, start).completed == 0
+                    && restored.visible(null, TaskService.Filter.UNFINISHED).get(0).id.equals(firstId),
+                    "undo and original assignment ID survive a disk reload");
+        }
+        System.out.println("PASS isolated demos, cross-course widget, completion, 31-hour clock jump, correction and undo after reload.");
+    }
+
+    private static java.util.List<String> cardTitles(TaskTrackApp app) {
+        java.util.List<String> titles = new java.util.ArrayList<>();
+        for (java.awt.Component child : app.cards.getComponents()) {
+            if (child instanceof JPanel) {
+                JPanel card = (JPanel) child;
+                JLabel title = (JLabel) ((BorderLayout) card.getLayout()).getLayoutComponent(BorderLayout.NORTH);
+                titles.add(title.getText());
+            }
+        }
+        return titles;
+    }
+
     private static final class TestClock extends Clock {
         private final AtomicReference<Instant> time;
         private final ZoneId zone;
